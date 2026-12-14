@@ -452,11 +452,21 @@ func (m *FastMatcher) matchLoop(token tokenType, tokenData []byte, loop *LoopNod
 		// of the loop do not impact the results of this iteration
 		m.buckets.ResetNode(loopBucketIdx)
 
+		// Values stored by the previous element must not be seen by this one
+		for _, slot := range loop.Slots {
+			m.slots[slot-1] = emptySlotData
+		}
+
 		// Run the execution node for this element of the array.
 		err = m.matchExec(token, tokenData, tokenDataLen, loop.Node)
 		if err != nil {
 			return err
 		}
+
+		// Anything this element did not resolve (i.e. a missing field) resolves to
+		// false, the same as is done for the whole document once it has been parsed.
+		// This is required for operators such as NOT to be resolved per element.
+		m.buckets.ResolveNode(loopBucketIdx)
 
 		iterationMatched := m.buckets.IsTrue(loopBucketIdx)
 		if loop.Mode == LoopTypeAny {
@@ -662,6 +672,19 @@ func (m *FastMatcher) matchExec(token tokenType, tokenData []byte, tokenDataLen 
 				}
 			}
 
+			if len(node.Elems) > 0 {
+				// Individual elements (i.e. arr[0]) may be referenced alongside loops
+				// over the same array, so go through the array once more for them.
+				m.tokens.Seek(savePos)
+				err, _ := m.matchObjectOrArray(token, tokenData, node)
+				if err != nil {
+					return err
+				}
+
+				if m.buckets.IsResolved(0) {
+					return nil
+				}
+			}
 		}
 		arrayEndPos := m.tokens.Position()
 

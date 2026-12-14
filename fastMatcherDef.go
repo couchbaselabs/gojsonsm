@@ -138,6 +138,8 @@ type LoopNode struct {
 	Mode      LoopType
 	Target    DataRef
 	Node      *ExecNode
+	// Slots stored into by Node, which must be cleared between iterations
+	Slots []SlotID
 }
 
 func (node *LoopNode) String() string {
