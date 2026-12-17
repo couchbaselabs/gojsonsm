@@ -155,7 +155,7 @@ func (t *Transformer) getContext(varID VariableID) *compileContext {
 		return nil
 	}
 
-	for i := len(t.ContextStack) - 1; i >= 0; i-- {
+	for i := len(t.ContextStack) - 1; i >= 0; i++ {
 		if t.ContextStack[i].Var == varID {
 			return t.ContextStack[i]
 		}
@@ -342,7 +342,7 @@ func (t *Transformer) makeDataRef(expr Expression, context nodeRef) (DataRef, er
 	return t.makeDataRefRecurse(expr, context, true)
 }
 
-func (t *Transformer) transformMergePiece(expr mergeExpr, i int) error {
+func (t *Transformer) transformMergePiece(expr mergeExpr, i int) *ExecNode {
 	if i == len(expr.exprs)-1 {
 		expr.bucketIDs[i] = t.ActiveBucketIdx
 		return t.transformOne(expr.exprs[i])
@@ -354,38 +354,32 @@ func (t *Transformer) transformMergePiece(expr mergeExpr, i int) error {
 	t.newBucket()
 	expr.bucketIDs[i] = t.ActiveBucketIdx
 	t.RootTree.data[baseBucketIdx].Left = int(t.ActiveBucketIdx)
-	if err := t.transformOne(expr.exprs[i]); err != nil {
-		return err
-	}
+	t.transformOne(expr.exprs[i])
 
 	t.ActiveBucketIdx = baseBucketIdx
 	t.newBucket()
 	t.RootTree.data[baseBucketIdx].Right = int(t.ActiveBucketIdx)
-	if err := t.transformMergePiece(expr, i+1); err != nil {
-		return err
-	}
+	t.transformMergePiece(expr, i+1)
 
 	return nil
 }
 
-func (t *Transformer) transformMerge(expr mergeExpr) error {
+func (t *Transformer) transformMerge(expr mergeExpr) *ExecNode {
 	return t.transformMergePiece(expr, 0)
 }
 
-func (t *Transformer) transformNot(expr NotExpr) error {
+func (t *Transformer) transformNot(expr NotExpr) *ExecNode {
 	baseBucketIdx := t.ActiveBucketIdx
 	t.RootTree.data[baseBucketIdx].NodeType = nodeTypeNot
 
 	t.newBucket()
 	t.RootTree.data[baseBucketIdx].Left = int(t.ActiveBucketIdx)
-	if err := t.transformOne(expr.SubExpr); err != nil {
-		return err
-	}
+	t.transformOne(expr.SubExpr)
 
 	return nil
 }
 
-func (t *Transformer) transformOr(expr OrExpr) error {
+func (t *Transformer) transformOr(expr OrExpr) *ExecNode {
 	if len(expr) == 1 {
 		return t.transformOne(expr[0])
 	}
@@ -395,21 +389,17 @@ func (t *Transformer) transformOr(expr OrExpr) error {
 
 	t.newBucket()
 	t.RootTree.data[baseBucketIdx].Left = int(t.ActiveBucketIdx)
-	if err := t.transformOne(expr[0]); err != nil {
-		return err
-	}
+	t.transformOne(expr[0])
 
 	t.ActiveBucketIdx = baseBucketIdx
 	t.newBucket()
 	t.RootTree.data[baseBucketIdx].Right = int(t.ActiveBucketIdx)
-	if err := t.transformOr(expr[1:]); err != nil {
-		return err
-	}
+	t.transformOr(expr[1:])
 
 	return nil
 }
 
-func (t *Transformer) transformAnd(expr AndExpr) error {
+func (t *Transformer) transformAnd(expr AndExpr) *ExecNode {
 	if len(expr) == 1 {
 		return t.transformOne(expr[0])
 	}
@@ -419,106 +409,68 @@ func (t *Transformer) transformAnd(expr AndExpr) error {
 
 	t.newBucket()
 	t.RootTree.data[baseBucketIdx].Left = int(t.ActiveBucketIdx)
-	if err := t.transformOne(expr[0]); err != nil {
-		return err
-	}
+	t.transformOne(expr[0])
 
 	t.ActiveBucketIdx = baseBucketIdx
 	t.newBucket()
 	t.RootTree.data[baseBucketIdx].Right = int(t.ActiveBucketIdx)
-	if err := t.transformAnd(expr[1:]); err != nil {
-		return err
-	}
+	t.transformAnd(expr[1:])
 
 	return nil
 }
 
-func (t *Transformer) transformLoop(expr Expression, loopType LoopType, varID VariableID, inExpr, subExpr Expression) error {
+func (t *Transformer) transformLoop(expr Expression, loopType LoopType, varID VariableID, inExpr, subExpr Expression) *ExecNode {
 	baseNode := t.pickBaseNode(expr)
 
 	newNode := &ExecNode{}
 
 	loopTarget, err := t.makeDataRef(inExpr, baseNode)
 	if err != nil {
-		return err
-	}
-
-	// A loop on an ExecNode can only go through the array at that node. This
-	// fails when a nested loop goes through an array outside the current element
-	// of its outer loop, as in "ANY o IN orders SATISFIES ANY t IN tags ... END END".
-	// The matcher reads the document one time, so it cannot go through tags
-	// while it is inside an element of orders.
-	if baseNode.node != nil && loopTarget != nil {
-		return fmt.Errorf("%w. The inner loop goes through %s, which is outside that element",
-			ErrorNestedLoopOutsideElement, describeFieldForUser(inExpr))
+		panic(err)
 	}
 
 	baseBucketIdx := t.ActiveBucketIdx
 	t.RootTree.data[baseBucketIdx].NodeType = nodeTypeLoop
 	t.newBucket()
 	t.RootTree.data[baseBucketIdx].Left = int(t.ActiveBucketIdx)
-	loopBucketIdx := t.ActiveBucketIdx
+
+	baseNode.AddLoop(LoopNode{
+		t.ActiveBucketIdx,
+		loopType,
+		loopTarget,
+		newNode,
+	})
 
 	// Push this context to the stack
 	t.pushContext(varID, newNode)
 
 	// Transform the loops expression body
-	if err := t.transformOne(subExpr); err != nil {
-		return err
-	}
+	t.transformOne(subExpr)
 
 	// Pop from the context stack
 	t.popContext(newNode)
 
-	// The loop is added once its body is transformed so that it knows which slots
-	// its body stores into, and can clear them between iterations
-	baseNode.AddLoop(LoopNode{
-		BucketIdx: loopBucketIdx,
-		Mode:      loopType,
-		Target:    loopTarget,
-		Node:      newNode,
-		Slots:     collectExecNodeSlots(newNode, nil),
-	})
-
 	return nil
 }
 
-func collectExecNodeSlots(node *ExecNode, slots []SlotID) []SlotID {
-	if node.StoreId > 0 {
-		slots = append(slots, node.StoreId)
-	}
-	for _, elem := range node.Elems {
-		slots = collectExecNodeSlots(elem, slots)
-	}
-	for _, loop := range node.Loops {
-		slots = collectExecNodeSlots(loop.Node, slots)
-	}
-	if node.After != nil {
-		for _, loop := range node.After.Loops {
-			slots = collectExecNodeSlots(loop.Node, slots)
-		}
-	}
-	return slots
-}
-
-func (t *Transformer) transformAnyIn(expr AnyInExpr) error {
+func (t *Transformer) transformAnyIn(expr AnyInExpr) *ExecNode {
 	return t.transformLoop(expr, LoopTypeAny, expr.VarId, expr.InExpr, expr.SubExpr)
 }
 
-func (t *Transformer) transformEveryIn(expr EveryInExpr) error {
+func (t *Transformer) transformEveryIn(expr EveryInExpr) *ExecNode {
 	return t.transformLoop(expr, LoopTypeEvery, expr.VarId, expr.InExpr, expr.SubExpr)
 }
 
-func (t *Transformer) transformAnyEveryIn(expr AnyEveryInExpr) error {
+func (t *Transformer) transformAnyEveryIn(expr AnyEveryInExpr) *ExecNode {
 	return t.transformLoop(expr, LoopTypeAnyEvery, expr.VarId, expr.InExpr, expr.SubExpr)
 }
 
-func (t *Transformer) transformExists(expr ExistsExpr) error {
+func (t *Transformer) transformExists(expr ExistsExpr) *ExecNode {
 	baseNode := t.pickBaseNode(expr)
 
 	lhsDataRef, err := t.makeDataRef(expr.SubExpr, baseNode)
 	if err != nil {
-		return err
+		panic(err)
 	}
 
 	baseNode.AddOp(OpNode{
@@ -531,7 +483,7 @@ func (t *Transformer) transformExists(expr ExistsExpr) error {
 	return nil
 }
 
-func (t *Transformer) transformNotExists(expr NotExistsExpr) error {
+func (t *Transformer) transformNotExists(expr NotExistsExpr) *ExecNode {
 	return t.transformOne(NotExpr{
 		ExistsExpr{
 			expr.SubExpr,
@@ -539,17 +491,17 @@ func (t *Transformer) transformNotExists(expr NotExistsExpr) error {
 	})
 }
 
-func (t *Transformer) transformComparison(expr Expression, op OpType, lhs, rhs Expression) error {
+func (t *Transformer) transformComparison(expr Expression, op OpType, lhs, rhs Expression) *ExecNode {
 	baseNode := t.pickBaseNode(expr)
 
 	lhsRef, err := t.makeDataRef(lhs, baseNode)
 	if err != nil {
-		return err
+		panic(err)
 	}
 
 	rhsRef, err := t.makeDataRef(rhs, baseNode)
 	if err != nil {
-		return err
+		panic(err)
 	}
 
 	baseNode.AddOp(OpNode{
@@ -562,35 +514,35 @@ func (t *Transformer) transformComparison(expr Expression, op OpType, lhs, rhs E
 	return nil
 }
 
-func (t *Transformer) transformEquals(expr EqualsExpr) error {
+func (t *Transformer) transformEquals(expr EqualsExpr) *ExecNode {
 	return t.transformComparison(expr, OpTypeEquals, expr.Lhs, expr.Rhs)
 }
 
-func (t *Transformer) transformNotEquals(expr NotEqualsExpr) error {
+func (t *Transformer) transformNotEquals(expr NotEqualsExpr) *ExecNode {
 	return t.transformOne(NotExpr{EqualsExpr{expr.Lhs, expr.Rhs}})
 }
 
-func (t *Transformer) transformLessThan(expr LessThanExpr) error {
+func (t *Transformer) transformLessThan(expr LessThanExpr) *ExecNode {
 	return t.transformComparison(expr, OpTypeLessThan, expr.Lhs, expr.Rhs)
 }
 
-func (t *Transformer) transformLessEquals(expr LessEqualsExpr) error {
+func (t *Transformer) transformLessEquals(expr LessEqualsExpr) *ExecNode {
 	return t.transformComparison(expr, OpTypeLessEquals, expr.Lhs, expr.Rhs)
 }
 
-func (t *Transformer) transformGreaterThan(expr GreaterThanExpr) error {
+func (t *Transformer) transformGreaterThan(expr GreaterThanExpr) *ExecNode {
 	return t.transformComparison(expr, OpTypeGreaterThan, expr.Lhs, expr.Rhs)
 }
 
-func (t *Transformer) transformGreaterEquals(expr GreaterEqualsExpr) error {
+func (t *Transformer) transformGreaterEquals(expr GreaterEqualsExpr) *ExecNode {
 	return t.transformComparison(expr, OpTypeGreaterEquals, expr.Lhs, expr.Rhs)
 }
 
-func (t *Transformer) transformLike(expr LikeExpr) error {
+func (t *Transformer) transformLike(expr LikeExpr) *ExecNode {
 	return t.transformComparison(expr, OpTypeMatches, expr.Lhs, expr.Rhs)
 }
 
-func (t *Transformer) transformOne(expr Expression) error {
+func (t *Transformer) transformOne(expr Expression) *ExecNode {
 	switch expr := expr.(type) {
 	case mergeExpr:
 		return t.transformMerge(expr)
@@ -631,44 +583,7 @@ func (t *Transformer) transformOne(expr Expression) error {
 var AlwaysTrueIdent = -1
 var AlwaysFalseIdent = -2
 
-// describeFieldForUser returns a field path as the user wrote it, for example
-// "rx" or "tags[0]". Paths that start at a loop variable keep the $N form.
-func describeFieldForUser(expr Expression) string {
-	field, ok := expr.(FieldExpr)
-	if !ok {
-		return fmt.Sprintf("%v", expr)
-	}
-
-	var out strings.Builder
-	if field.Root != 0 {
-		out.WriteString(fmt.Sprintf("$%d", field.Root))
-	}
-	for _, elem := range field.Path {
-		if out.Len() > 0 && !strings.HasPrefix(elem, "[") {
-			out.WriteString(".")
-		}
-		out.WriteString(elem)
-	}
-	if out.Len() == 0 {
-		return "the document"
-	}
-	return out.String()
-}
-
-// Transform compiles the expressions into a MatchDef. It panics when an
-// expression cannot be compiled. Use TransformWithError to get an error instead.
 func (t *Transformer) Transform(exprs []Expression) *MatchDef {
-	def, err := t.TransformWithError(exprs)
-	if err != nil {
-		panic(err.Error())
-	}
-	return def
-}
-
-// TransformWithError compiles the expressions into a MatchDef. It returns an
-// error when an expression cannot be compiled, for example a nested loop that
-// goes through an array outside the current element of its outer loop.
-func (t *Transformer) TransformWithError(exprs []Expression) (*MatchDef, error) {
 	t.RootExec = &ExecNode{}
 	t.ContextStack = nil
 	t.BucketIdx = 1
@@ -704,9 +619,7 @@ func (t *Transformer) TransformWithError(exprs []Expression) (*MatchDef, error) 
 			exprs:     genExprs,
 			bucketIDs: make([]BucketID, len(exprs)),
 		}
-		if err := t.transformOne(mergeExpr); err != nil {
-			return nil, err
-		}
+		t.transformOne(mergeExpr)
 
 		for i, index := range exprBucketIDs {
 			if index >= 0 {
@@ -737,5 +650,5 @@ func (t *Transformer) TransformWithError(exprs []Expression) (*MatchDef, error) 
 		MatchBuckets: exprBucketIDs,
 		NumBuckets:   int(t.BucketIdx),
 		NumSlots:     int(t.SlotIdx),
-	}, nil
+	}
 }

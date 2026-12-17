@@ -259,58 +259,18 @@ func (state *binTreeState) Resolve() {
 	}
 
 	// Do depth-first resolution of the entire tree state
-	state.resolveRange(0, len(state.data))
-}
-
-// ResolveNode resolves the subtree rooted at index in the same way as Resolve does
-// for the entire tree. Resolution does not propagate past the stall index.
-func (state *binTreeState) ResolveNode(index int) {
-	if state.IsResolved(index) {
-		return
-	}
-
-	// Nodes are laid out depth-first, so a subtree occupies a contiguous range
-	state.resolveRange(index, state.subtreeEnd(index))
-}
-
-func (state *binTreeState) resolveRange(index, end int) {
-	// A loop that is still unresolved never iterated over an array (the field was
-	// missing, or was not an array), so it is false regardless of what its body
-	// would resolve to.
-	for i := end - 1; i >= index; i-- {
-		if state.data[i] == binTreeStateUnknown && state.tree.data[i].NodeType == nodeTypeLoop {
-			state.MarkNode(i, false)
-		}
-
-		// Leave as soon as the subtree has been resolved
-		if state.data[index] != binTreeStateUnknown {
-			return
-		}
-	}
-
-	for i := end - 1; i >= index; i-- {
+	treeLength := len(state.data)
+	for i := treeLength - 1; i >= 0; i-- {
 		// If this bucket is not resolved, resolve it with false
 		if state.data[i] == binTreeStateUnknown {
 			state.MarkNode(i, false)
 		}
 
-		// Leave as soon as the subtree has been resolved
-		if state.data[index] != binTreeStateUnknown {
-			return
+		// Leave as soon as the root has been resolved
+		if state.data[0] != binTreeStateUnknown {
+			break
 		}
 	}
-}
-
-func (state *binTreeState) subtreeEnd(index int) int {
-	end := index + 1
-	defNode := state.tree.data[index]
-	if binTreeNodeTypeHasLeft(defNode.NodeType) {
-		end = state.subtreeEnd(defNode.Left)
-	}
-	if binTreeNodeTypeHasRight(defNode.NodeType) {
-		end = state.subtreeEnd(defNode.Right)
-	}
-	return end
 }
 
 func (state *binTreeState) Reset() {

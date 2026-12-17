@@ -16,13 +16,12 @@ import (
 // InnerAndExpression       = SubExprOrTerm { "AND" SubExprOrTerm }
 // SubExprOrTerm            = "(" InnerExpression ")" | Condition
 // Condition                = ( [ "NOT" ] Condition ) | Operand
-// Operand                  = BooleanExpr | ( LHS ( CheckOp | ( CompareOp RHS) | ( InOp Field ) ) )
+// Operand                  = BooleanExpr | ( LHS ( CheckOp | ( CompareOp RHS) ) )
 // BooleanExpr              = Boolean | BooleanFuncExpr
 // LHS                      = ConstFuncExpr | Boolean | FieldWithMath | Value
 // RHS                      = ConstFuncExpr | Boolean | Value | FieldWithMath
 // CompareOp                = "=" | "==" | "<>" | "!=" | ">" | ">=" | "<" | "<="
 // CheckOp                  = ( "IS" [ "NOT" ] ( NULL | MISSING ) )
-// InOp                     = [ "NOT" ] "IN"
 // FieldWithMath            = FieldWMathType0 | FieldWMathType1
 // FieldWMathType0          = MathValue MathOp Field
 // FieldWMathType1          = Field { MathOp ( MathValue | Field ) }
@@ -45,11 +44,10 @@ import (
 // MathOp                   = @"+" | @"-" | @"*" | @"/" | @"%"
 // MathValue                = { @"-" } ( @Int | @Float )
 // OnePathFuncNoArgName     = "META"
-// BooleanFuncExpr          = BooleanFuncTwoArgs | ExistsClause | CollectionPredicate
+// BooleanFuncExpr          = BooleanFuncTwoArgs | ExistsClause
 // BooleanFuncTwoArgs       = BooleanFuncTwoArgsName "(" ConstFuncArgument "," ConstFuncArgumentRHS ")"
 // BooleanFuncTwoArgsName   = "REGEXP_CONTAINS"
 // ExistsClause              = ( "EXISTS" "(" Field ")" )
-// CollectionPredicate      = ( "ANY" [ "AND" "EVERY" ] | "EVERY" ) StringType "IN" Field "SATISFIES" InnerExpression "END"
 
 type FilterExpression struct {
 	FilterExpr *FEInnerExpression `@@`
@@ -65,11 +63,7 @@ func (f *FilterExpression) String() string {
 
 func (f *FilterExpression) OutputExpression() (Expression, error) {
 	if f.FilterExpr != nil {
-		expr, err := f.FilterExpr.OutputExpression()
-		if err != nil {
-			return nil, err
-		}
-		return resolveLoopVariables(expr)
+		return f.FilterExpr.OutputExpression()
 	} else {
 		return nil, fmt.Errorf("Invalid FilterExpression")
 	}
@@ -252,8 +246,6 @@ type FEOperand struct {
 	LHS         *FELhs         `( @@ (`
 	Op          *FECompareOp   `( @@`
 	RHS         *FERhs         `@@ ) | `
-	InOp        *FEInOp        `( @@`
-	InField     *FEField       `@@ ) | `
 	CheckOp     *FECheckOp     `@@ ) )`
 }
 
@@ -264,8 +256,6 @@ func (feo *FEOperand) String() string {
 		return fmt.Sprintf("%v %v", feo.LHS.String(), feo.CheckOp.String())
 	} else if feo.LHS != nil && feo.Op != nil && feo.RHS != nil {
 		return fmt.Sprintf("%v %v %v", feo.LHS.String(), feo.Op.String(), feo.RHS.String())
-	} else if feo.LHS != nil && feo.InOp != nil && feo.InField != nil {
-		return fmt.Sprintf("%v %v %v", feo.LHS.String(), feo.InOp.String(), feo.InField.String())
 	} else {
 		return "?? (FEOperand)"
 	}
@@ -289,8 +279,6 @@ func (f *FEOperand) OutputExpression() (Expression, error) {
 				return nil, err
 			}
 			return f.Op.OutputExpression(lhsExpr, rhsExpr)
-		} else if f.InOp != nil && f.InField != nil {
-			return f.InOp.OutputExpression(lhsExpr, f.InField)
 		} else {
 			return nil, fmt.Errorf("Invalid FEOperand %v", f.String())
 		}
@@ -1402,9 +1390,8 @@ func (arg *FEConstFuncTwoArgsName) OutputExpression() (string, error) {
 }
 
 type FEBooleanFuncExpr struct {
-	BooleanFuncTwoArgs  *FEBooleanFuncTwoArgs  `@@ |`
-	ExistsClause        *FEExistsClause        `@@ |`
-	CollectionPredicate *FECollectionPredicate `@@`
+	BooleanFuncTwoArgs *FEBooleanFuncTwoArgs `@@ |`
+	ExistsClause       *FEExistsClause       `@@`
 }
 
 func (f *FEBooleanFuncExpr) String() string {
@@ -1412,8 +1399,6 @@ func (f *FEBooleanFuncExpr) String() string {
 		return f.BooleanFuncTwoArgs.String()
 	} else if f.ExistsClause != nil {
 		return f.ExistsClause.String()
-	} else if f.CollectionPredicate != nil {
-		return f.CollectionPredicate.String()
 	} else {
 		return "?? (FEBooleanFuncExpr)"
 	}
@@ -1424,8 +1409,6 @@ func (f *FEBooleanFuncExpr) OutputExpression() (Expression, error) {
 		return f.BooleanFuncTwoArgs.OutputExpression()
 	} else if f.ExistsClause != nil {
 		return f.ExistsClause.OutputExpression()
-	} else if f.CollectionPredicate != nil {
-		return f.CollectionPredicate.OutputExpression()
 	}
 	return nil, fmt.Errorf("Invalid FEBooleanFuncExpr")
 }
@@ -1556,10 +1539,7 @@ func GetFilterExpressionMatcher(expression string) (Matcher, error) {
 	}
 
 	var trans Transformer
-	matchDef, err := trans.TransformWithError([]Expression{expr})
-	if err != nil {
-		return nil, err
-	}
+	matchDef := trans.Transform([]Expression{expr})
 
 	matcher := NewFastMatcher(matchDef)
 	return matcher, nil
