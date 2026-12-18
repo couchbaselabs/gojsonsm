@@ -374,3 +374,53 @@ func TestFilterExpressionCollectionPredicateNoMode(t *testing.T) {
 	_, err = withFalse.OutputExpression()
 	assert.Error(err)
 }
+
+// Inside an array element, a loop that never ran (its array is missing or is not
+// an array) is false, and the loops nested inside it must not change that. A NOT
+// around an inner loop that also never ran must not make the outer one true.
+func TestFilterExpressionUnvisitedNestedLoopInElement(t *testing.T) {
+	assert := assert.New(t)
+
+	cases := []struct {
+		expression string
+		docs       map[string]bool
+	}{
+		{`ANY x IN xs SATISFIES ANY y IN x.ys SATISFIES NOT ANY z IN y.zs SATISFIES z = 1 END END END`, map[string]bool{
+			`{"xs":[{}]}`:                           false,
+			`{"xs":[{"ys":5}]}`:                     false,
+			`{"xs":[{"ys":[]}]}`:                    false,
+			`{"xs":[{"ys":[{}]}]}`:                  true,
+			`{"xs":[{"ys":[{"zs":[1]}]}]}`:          false,
+			`{"xs":[{"ys":[{"zs":[2]}]}]}`:          true,
+			`{"xs":[{},{"ys":[{"zs":[2]}]}]}`:       true,
+			`{"xs":[{"ys":[{"zs":[2]}]}, {}]}`:      true,
+			`{"xs":[{"ys":5},{"ys":[{"zs":[1]}]}]}`: false,
+		}},
+		{`ANY x IN xs SATISFIES ANY y IN x.ys SATISFIES NOT EVERY z IN y.zs SATISFIES z = 1 END END END`, map[string]bool{
+			`{"xs":[{}]}`:                  false,
+			`{"xs":[{"ys":5}]}`:            false,
+			`{"xs":[{"ys":[{}]}]}`:         true,
+			`{"xs":[{"ys":[{"zs":[1]}]}]}`: false,
+			`{"xs":[{"ys":[{"zs":[2]}]}]}`: true,
+		}},
+		{`EVERY x IN xs SATISFIES ANY y IN x.ys SATISFIES NOT ANY z IN y.zs SATISFIES z = 1 END END END`, map[string]bool{
+			`{"xs":[{}]}`:                      false,
+			`{"xs":[{"ys":[{}]}]}`:             true,
+			`{"xs":[{"ys":[{}]},{}]}`:          false,
+			`{"xs":[{"ys":[{}]},{"ys":[{}]}]}`: true,
+		}},
+	}
+
+	for _, c := range cases {
+		matcher, err := GetFilterExpressionMatcher(c.expression)
+		if !assert.Nil(err, c.expression) {
+			continue
+		}
+		for doc, want := range c.docs {
+			matcher.Reset()
+			got, err := matcher.Match([]byte(doc))
+			assert.Nil(err, doc)
+			assert.Equal(want, got, "%s on %s", c.expression, doc)
+		}
+	}
+}

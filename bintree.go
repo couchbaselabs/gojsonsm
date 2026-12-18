@@ -259,7 +259,7 @@ func (state *binTreeState) Resolve() {
 	}
 
 	// Do depth-first resolution of the entire tree state
-	state.resolveRange(0, len(state.data))
+	state.resolveRange(0, len(state.data), false)
 }
 
 // ResolveNode resolves the subtree rooted at index in the same way as Resolve does
@@ -269,22 +269,42 @@ func (state *binTreeState) ResolveNode(index int) {
 		return
 	}
 
-	// Nodes are laid out depth-first, so a subtree occupies a contiguous range
-	state.resolveRange(index, state.subtreeEnd(index))
+	// Nodes are laid out depth-first, so a subtree occupies a contiguous range.
+	// Unvisited loops are resolved outermost first, see resolveRange.
+	state.resolveRange(index, state.subtreeEnd(index), true)
 }
 
-func (state *binTreeState) resolveRange(index, end int) {
+// resolveRange resolves every unknown node in [index, end) with false, loops first.
+//
+// With outerLoopsFirst, unvisited loops are resolved from the outermost one inwards.
+// A loop nested inside an unvisited loop never ran either, and must not affect the
+// result: in "ANY y IN x.ys SATISFIES NOT ANY z IN y.zs ... END END" with x.ys
+// missing, resolving the z loop first would let NOT make the y loop true. Marking
+// the y loop false first also marks its body (and so the z loop) as resolved, so
+// the z loop is skipped.
+func (state *binTreeState) resolveRange(index, end int, outerLoopsFirst bool) {
 	// A loop that is still unresolved never iterated over an array (the field was
 	// missing, or was not an array), so it is false regardless of what its body
 	// would resolve to.
-	for i := end - 1; i >= index; i-- {
+	markLoop := func(i int) bool {
 		if state.data[i] == binTreeStateUnknown && state.tree.data[i].NodeType == nodeTypeLoop {
 			state.MarkNode(i, false)
 		}
-
 		// Leave as soon as the subtree has been resolved
-		if state.data[index] != binTreeStateUnknown {
-			return
+		return state.data[index] != binTreeStateUnknown
+	}
+	if outerLoopsFirst {
+		for i := index; i < end; i++ {
+			if markLoop(i) {
+				return
+			}
+		}
+	} else {
+		// The whole-document resolution keeps its existing deepest-first order
+		for i := end - 1; i >= index; i-- {
+			if markLoop(i) {
+				return
+			}
 		}
 	}
 
