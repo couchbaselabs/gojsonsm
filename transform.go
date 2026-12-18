@@ -434,6 +434,20 @@ func (t *Transformer) transformAnd(expr AndExpr) error {
 }
 
 func (t *Transformer) transformLoop(expr Expression, loopType LoopType, varID VariableID, inExpr, subExpr Expression) error {
+	// A nested loop can only go through an array inside the current element of
+	// the innermost enclosing loop. The matcher reads the document one time, so
+	// it cannot go through another array while it is inside that element.
+	// Check this before pickBaseNode: it can pick an AfterNode (for example when
+	// the body reads two fields of the outer element), and then the check on
+	// baseNode.node below does not see the problem.
+	if len(t.ContextStack) > 0 {
+		if field, ok := inExpr.(FieldExpr); ok &&
+			t.resolveRef(field).Context != t.ContextStack[len(t.ContextStack)-1] {
+			return fmt.Errorf("%w. The inner loop goes through %s, which is outside that element",
+				ErrorNestedLoopOutsideElement, describeFieldForUser(inExpr))
+		}
+	}
+
 	baseNode := t.pickBaseNode(expr)
 
 	newNode := &ExecNode{}
@@ -443,11 +457,9 @@ func (t *Transformer) transformLoop(expr Expression, loopType LoopType, varID Va
 		return err
 	}
 
-	// A loop on an ExecNode can only go through the array at that node. This
-	// fails when a nested loop goes through an array outside the current element
-	// of its outer loop, as in "ANY o IN orders SATISFIES ANY t IN tags ... END END".
-	// The matcher reads the document one time, so it cannot go through tags
-	// while it is inside an element of orders.
+	// A loop on an ExecNode can only go through the array at that node, and
+	// AddLoop panics otherwise. The check above should catch every such case;
+	// this keeps it an error if one gets through.
 	if baseNode.node != nil && loopTarget != nil {
 		return fmt.Errorf("%w. The inner loop goes through %s, which is outside that element",
 			ErrorNestedLoopOutsideElement, describeFieldForUser(inExpr))

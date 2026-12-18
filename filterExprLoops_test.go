@@ -285,6 +285,14 @@ func TestFilterExpressionNestedLoopOutsideElement(t *testing.T) {
 		`ANY r IN rx SATISFIES ANY o IN observations SATISFIES r.obs = o END END`:   "observations",
 		`ANY o IN orders SATISFIES ANY t IN tags SATISFIES t = "x" END END`:         "tags",
 		`ANY o IN orders SATISFIES ANY t IN tags[0] SATISFIES t = "x" END END`:      "tags[0]",
+		// The body reads two fields of the outer element, so the inner loop is
+		// placed on an after-node. It must still return the error.
+		`ANY o IN orders SATISFIES ANY t IN tags SATISFIES t = o.a AND t = o.b END END`:    "tags",
+		`EVERY o IN orders SATISFIES EVERY t IN tags SATISFIES t = o.a OR t = o.b END END`: "tags",
+		`ANY o IN orders SATISFIES ANY t IN tags SATISFIES t = o.a AND t = o END END`:      "tags",
+		// Three levels: the innermost loop goes through an array of the outermost
+		// element, which is outside the current element of the middle loop
+		`ANY a IN as SATISFIES ANY b IN a.bs SATISFIES ANY c IN a.cs SATISFIES c = b END END END`: "$1.cs",
 	}
 	for expression, target := range testCases {
 		var err error
@@ -298,8 +306,33 @@ func TestFilterExpressionNestedLoopOutsideElement(t *testing.T) {
 	}
 
 	// A nested loop over an array inside the outer element still compiles
-	_, err := GetFilterExpressionMatcher(`ANY o IN orders SATISFIES ANY i IN o.items SATISFIES i.sku = o.sku END END`)
-	assert.Nil(err)
+	for _, expression := range []string{
+		`ANY o IN orders SATISFIES ANY i IN o.items SATISFIES i.sku = o.sku END END`,
+		// The body reads two fields of the outer element: the inner loop uses an
+		// after-node, and its array is inside the outer element
+		`ANY o IN orders SATISFIES ANY i IN o.items SATISFIES i = o.a AND i = o.b END END`,
+		`ANY a IN as SATISFIES ANY b IN a.bs SATISFIES ANY c IN b.cs SATISFIES c = b.v END END END`,
+		`ANY x IN xs SATISFIES ANY y IN x SATISFIES y = 1 END END`,
+	} {
+		_, err := GetFilterExpressionMatcher(expression)
+		assert.Nil(err, expression)
+	}
+
+	// Results for the after-node case with the array inside the outer element
+	matcher, err := GetFilterExpressionMatcher(`ANY o IN orders SATISFIES ANY i IN o.items SATISFIES i = o.a AND i = o.b END END`)
+	if assert.Nil(err) {
+		for doc, want := range map[string]bool{
+			`{"orders":[{"a":"x","b":"x","items":["x"]}]}`:                                 true,
+			`{"orders":[{"items":["x"],"a":"x","b":"x"}]}`:                                 true,
+			`{"orders":[{"a":"x","b":"y","items":["x","y"]}]}`:                             false,
+			`{"orders":[{"a":"q","b":"q","items":["x"]},{"a":"x","b":"x","items":["x"]}]}`: true,
+		} {
+			matcher.Reset()
+			got, err := matcher.Match([]byte(doc))
+			assert.Nil(err, doc)
+			assert.Equal(want, got, doc)
+		}
+	}
 }
 
 func TestTransformNestedLoopOutsideElement(t *testing.T) {
