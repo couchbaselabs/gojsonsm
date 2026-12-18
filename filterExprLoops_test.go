@@ -355,3 +355,22 @@ func TestTransformNestedLoopOutsideElement(t *testing.T) {
 		trans.Transform([]Expression{expr})
 	})
 }
+
+// A predicate with no mode set (none of ANY, EVERY, ANY AND EVERY) cannot come
+// from the parser, but the type is exported. String and OutputExpression must
+// report it instead of recursing between String() and mode().
+func TestFilterExpressionCollectionPredicateNoMode(t *testing.T) {
+	assert := assert.New(t)
+
+	var zero FECollectionPredicate
+	assert.Equal("?? (FECollectionPredicate)", zero.String())
+	expr, err := zero.OutputExpression()
+	assert.Nil(expr)
+	assert.EqualError(err, "Invalid FECollectionPredicate: expected ANY, EVERY or ANY AND EVERY")
+
+	notSet := false
+	withFalse := FECollectionPredicate{Any: &notSet, Every: &notSet}
+	assert.Equal("?? (FECollectionPredicate)", withFalse.String())
+	_, err = withFalse.OutputExpression()
+	assert.Error(err)
+}

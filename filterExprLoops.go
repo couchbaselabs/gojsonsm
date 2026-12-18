@@ -72,7 +72,8 @@ func (f *FECollectionPredicate) mode() (LoopType, error) {
 	} else if f.Every != nil && *f.Every {
 		return LoopTypeEvery, nil
 	}
-	return LoopTypeAny, fmt.Errorf("Invalid FECollectionPredicate %v", f.String())
+	// Do not call f.String() here: String() calls mode(), so that would recurse forever.
+	return LoopTypeAny, fmt.Errorf("Invalid FECollectionPredicate: expected ANY, EVERY or ANY AND EVERY")
 }
 
 func (f *FECollectionPredicate) String() string {
