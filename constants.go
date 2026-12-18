@@ -80,6 +80,13 @@ const (
 	OperatorNotMissing    string = "IS NOT MISSING"
 	OperatorNull          string = "IS NULL"
 	OperatorNotNull       string = "IS NOT NULL"
+	OperatorAny           string = "ANY"
+	OperatorEvery         string = "EVERY"
+	OperatorAnyEvery      string = "ANY AND EVERY"
+	OperatorIn            string = "IN"
+	OperatorNotIn         string = "NOT IN"
+	OperatorSatisfies     string = "SATISFIES"
+	OperatorEnd           string = "END"
 )
 
 // Participle parser can cause stack overflow if certain inputs (i.e. a single word regex) is passed in
@@ -89,6 +96,10 @@ var GojsonsmOperators []string = []string{OperatorOr, OperatorAnd, OperatorNot, 
 	OperatorFalse, OperatorMeta, OperatorEquals, OperatorEquals2, OperatorNotEquals, OperatorNotEquals2, OperatorGreaterThan,
 	OperatorGreaterThanEq, OperatorLessThan, OperatorLessThanEq, OperatorExists, OperatorMissing, OperatorNotMissing,
 	OperatorNull, OperatorNotNull /* BooleanFuncs*/, FuncRegexp}
+
+// Collection operators are words that commonly appear within other words (i.e. "IN" in "INDIA"),
+// so callers checking for them should match whole words rather than substrings
+var GojsonsmCollectionOperators []string = []string{OperatorAny, OperatorEvery, OperatorIn}
 
 // Error constants
 var emptyExpression Expression
@@ -112,6 +123,7 @@ var ErrorPcreNotSupported error = fmt.Errorf("Error: Current instance of gojsons
 var ErrorFieldPathNotFound error = fmt.Errorf("Error: Unable to find internally stored field path")
 var ErrorMalformedFxInternals error = fmt.Errorf("Error: Malformed internal function helper")
 var ErrorMalformedParenthesis error = fmt.Errorf("Invalid parenthesis case")
+var ErrorNestedLoopOutsideElement error = fmt.Errorf("Error: A loop inside another loop can only go through an array that is inside the current element of the outer loop")
 
 // Parse mode is within the context that a valid expression should be generically of the type of:
 // field > op -> value -> chain, repeat.
